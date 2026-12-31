@@ -52,8 +52,8 @@ jobs:
           clean_val() {
             printf '%s' "$1" \
               | sed $'s/^\xef\xbb\xbf//' \
-              | sed -E 's/^[[:space:]]*(TDESKTOP_)?(API|APP)_(ID|HASH)[[:space:]]*[:=][[:space:]]*//I' \
-              | tr -d '[:space:]"'\'''
+              | sed -E 's/^[[:space:]]*(App[[:space:]]+)?(TDESKTOP_)?(API|APP)_?(ID|HASH)[[:space:]]*[:=][[:space:]]*//I' \
+              | tr -d '[:space:]"'\'';'
           }
           API_ID="$(clean_val "$RAW_API_ID")"
           API_HASH="$(clean_val "$RAW_API_HASH")"
