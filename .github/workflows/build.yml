@@ -46,24 +46,38 @@ jobs:
       - name: Check API keys
         shell: bash
         env:
-          API_ID: ${{ secrets.API_ID }}
-          API_HASH: ${{ secrets.API_HASH }}
+          RAW_API_ID: ${{ secrets.API_ID }}
+          RAW_API_HASH: ${{ secrets.API_HASH }}
         run: |
-          API_ID="$(printf '%s' "$API_ID" | tr -d '[:space:]')"
-          API_HASH="$(printf '%s' "$API_HASH" | tr -d '[:space:]')"
+          clean_val() {
+            printf '%s' "$1" \
+              | sed $'s/^\xef\xbb\xbf//' \
+              | sed -E 's/^[[:space:]]*(TDESKTOP_)?(API|APP)_(ID|HASH)[[:space:]]*[:=][[:space:]]*//I' \
+              | tr -d '[:space:]"'\'''
+          }
+          API_ID="$(clean_val "$RAW_API_ID")"
+          API_HASH="$(clean_val "$RAW_API_HASH")"
+
           if [ -z "$API_ID" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "::warning::Secrets unavailable in fork PR; falling back to TDESKTOP_API_TEST=ON"
             echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_TEST=ON" >> "$GITHUB_ENV"
             exit 0
           fi
-          case "$API_ID" in
-            ''|*[!0-9]*)
-              echo "::error::Секрет API_ID пустой или содержит не только цифры"
-              exit 1
-              ;;
-          esac
+
+          if printf '%s' "$API_ID" | grep -Eq '^[0-9a-fA-F]{32}$' \
+            && printf '%s' "$API_HASH" | grep -Eq '^[0-9]+$'; then
+            echo "::warning::Секреты API_ID и API_HASH загружены наоборот — автоматически меняем их местами для сборки"
+            TMP="$API_ID"
+            API_ID="$API_HASH"
+            API_HASH="$TMP"
+          fi
+
+          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]+$'; then
+            echo "::error::Секрет API_ID некорректен (ожидается только число с my.telegram.org, получена строка длины ${#API_ID})"
+            exit 1
+          fi
           if ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
-            echo "::error::Секрет API_HASH пустой или не является 32-символьным hex-хэшем"
+            echo "::error::Секрет API_HASH некорректен (ожидается 32-символьный hex-хэш, получена строка длины ${#API_HASH})"
             exit 1
           fi
           echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_ID=$API_ID -D TDESKTOP_API_HASH=$API_HASH" >> "$GITHUB_ENV"
