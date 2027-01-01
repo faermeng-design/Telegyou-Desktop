@@ -1,0 +1,331 @@
+name: Build Telegyou Desktop
+
+on:
+  push:
+    branches: [dev, main, master]
+    tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '!docs/building-win*.md'
+      - 'changelog.txt'
+      - 'LEGAL'
+      - 'LICENSE'
+  pull_request:
+    branches: [dev, main, master]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '!docs/building-win*.md'
+      - 'changelog.txt'
+      - 'LEGAL'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: telegyou-desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  windows-x64:
+    name: Windows x64 Release
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    env:
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Check API keys
+        shell: bash
+        env:
+          RAW_API_ID: ${{ secrets.API_ID }}
+          RAW_API_HASH: ${{ secrets.API_HASH }}
+        run: |
+          export LC_ALL=C
+          extract_id() {
+            local ascii matches
+            ascii="$(printf '%s' "$1" | tr -cd '\11\12\15\40-\176')"
+            matches="$(printf '%s' "$ascii" | tr ' \t\r\n:=;"'\''(),[]{}' '\n' | grep -Ex '[0-9]{4,12}' || true)"
+            if [ "$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ]; then
+              printf '%s' "$matches" | tr -d '[:space:]'
+              return
+            fi
+            printf '%s' "$ascii" \
+              | sed -E 's/^[[:space:]]*[A-Za-z0-9_.-]*(API|APP)_?ID[^0-9]*//I' \
+              | tr -d '[:space:]"'\'';'
+          }
+          extract_hash() {
+            local ascii matches
+            ascii="$(printf '%s' "$1" | tr -cd '\11\12\15\40-\176')"
+            matches="$(printf '%s' "$ascii" | tr ' \t\r\n:=;"'\''(),[]{}' '\n' | grep -Ex '[0-9a-fA-F]{32}' || true)"
+            if [ "$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ]; then
+              printf '%s' "$matches" | tr -d '[:space:]'
+              return
+            fi
+            printf '%s' "$ascii" \
+              | sed -E 's/^[[:space:]]*[A-Za-z0-9_.-]*(API|APP)_?HASH[^0-9a-fA-F]*//I' \
+              | tr -d '[:space:]"'\'';'
+          }
+
+          if [ -z "$(printf '%s' "$RAW_API_ID" | tr -d '[:space:]')" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::warning::Secrets unavailable in fork PR; falling back to TDESKTOP_API_TEST=ON"
+            echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_TEST=ON" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          API_ID="$(extract_id "$RAW_API_ID")"
+          API_HASH="$(extract_hash "$RAW_API_HASH")"
+          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]{4,12}$' \
+            && ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
+            SWAP_ID="$(extract_id "$RAW_API_HASH")"
+            SWAP_HASH="$(extract_hash "$RAW_API_ID")"
+            if printf '%s' "$SWAP_ID" | grep -Eq '^[0-9]{4,12}$' \
+              && printf '%s' "$SWAP_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
+              echo "::warning::Секреты API_ID и API_HASH загружены наоборот — автоматически меняем их местами для сборки"
+              API_ID="$SWAP_ID"
+              API_HASH="$SWAP_HASH"
+            fi
+          fi
+
+          FAILED=0
+          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]{4,10}$'; then
+            DIGITS=$(printf '%s' "$API_ID" | tr -cd '0-9' | wc -c | tr -d ' ')
+            LETTERS=$(printf '%s' "$API_ID" | tr -cd 'a-zA-Z' | wc -c | tr -d ' ')
+            PUNCT=$(printf '%s' "$API_ID" | tr -d '0-9a-zA-Z' | wc -c | tr -d ' ')
+            CONTIG=$({ printf '%s' "$API_ID" | grep -Eo '[0-9]+' || true; } | awk '{ print length }' | sort -rn | head -1)
+            echo "::error::Секрет API_ID некорректен: длина=${#API_ID} (цифр=${DIGITS}, макс_подряд_цифр=${CONTIG:-0}, букв=${LETTERS}, знаков=${PUNCT}). Ожидается только число api_id с https://my.telegram.org/apps"
+            FAILED=1
+          elif [ "$API_ID" -gt 2147483647 ]; then
+            echo "::error::API_ID слишком большой (> 2147483647) — похоже на ID бота из BotFather или ID аккаунта, а не App api_id с https://my.telegram.org/apps"
+            FAILED=1
+          fi
+          if ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
+            DIGITS=$(printf '%s' "$API_HASH" | tr -cd '0-9' | wc -c | tr -d ' ')
+            HEX_LETTERS=$(printf '%s' "$API_HASH" | tr -cd 'a-fA-F' | wc -c | tr -d ' ')
+            OTHER_LETTERS=$(printf '%s' "$API_HASH" | tr -cd 'g-zG-Z' | wc -c | tr -d ' ')
+            PUNCT=$(printf '%s' "$API_HASH" | tr -d '0-9a-zA-Z' | wc -c | tr -d ' ')
+            echo "::error::Секрет API_HASH некорректен: длина=${#API_HASH} (цифр=${DIGITS}, hex-букв=${HEX_LETTERS}, не-hex букв=${OTHER_LETTERS}, знаков=${PUNCT}). Ожидается 32-символьный hex-хэш с https://my.telegram.org/apps"
+            FAILED=1
+          fi
+          if [ "$FAILED" -ne 0 ]; then
+            exit 1
+          fi
+          echo "API_ID (${#API_ID} digits) and API_HASH (32 hex chars) validated."
+          echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_ID=$API_ID -D TDESKTOP_API_HASH=$API_HASH" >> "$GITHUB_ENV"
+
+      - name: Clean up preinstalled software
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Get repository name
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Clone repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: First set up
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+
+          echo "$(sha256sum "$TBUILD/$REPO_NAME/$PREPARE_PATH" | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          git config --global user.email "telegyou@users.noreply.github.com"
+          git config --global user.name "Telegyou CI"
+
+      - name: Visual Studio ATL component
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $setup = Join-Path $installer 'setup.exe'
+          if (-not (Test-Path $vswhere) -or -not (Test-Path $setup)) {
+            throw "Visual Studio Installer is incomplete at $installer."
+          }
+
+          $toolsComponent = 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64'
+          $atlComponent = 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL'
+          $path = @(& $vswhere -latest -products '*' -requires $toolsComponent -property installationPath)[0]
+          if (-not $path) {
+            throw "No Visual Studio instance provides $toolsComponent."
+          }
+
+          $toolset = Get-ChildItem (Join-Path $path 'VC\Tools\MSVC') -Directory `
+            | Where-Object { $_.Name -like '14.44.*' } `
+            | Sort-Object Name -Descending `
+            | Select-Object -First 1
+          if (-not $toolset) {
+            throw "The selected Visual Studio instance has no 14.44 toolset."
+          }
+          $header = Join-Path $toolset.FullName 'atlmfc\include\atlbase.h'
+          if (Test-Path $header) {
+            Write-Host "ATL is already installed for $($toolset.Name)."
+            exit 0
+          }
+
+          $process = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
+            'modify',
+            '--installPath', "`"$path`"",
+            '--add', $atlComponent,
+            '--quiet', '--norestart', '--nocache'
+          )
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "Visual Studio Installer exited with $($process.ExitCode)."
+          }
+          if (-not (Test-Path $header)) {
+            throw "$atlComponent completed without installing $header."
+          }
+
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        name: Native Tools Command Prompt
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: NuGet sources
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Restore ThirdParty cache
+        id: cache-third-party
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-
+
+      - name: Restore Libraries cache
+        id: cache-libs
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: ${{ runner.OS }}-x64-rel-libs-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-rel-libs-
+
+      - name: Build dependencies
+        run: |
+          set CARGO_INCREMENTAL=0
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
+
+      - name: Prune library build intermediates
+        shell: bash
+        run: find "$LibrariesPath" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path '*/tlottie/*' -o -path '*/wallet-engine/*' -o -path '*/tinyasr/*' -o -path '*/tinylid/*' -o -path '*/tmath/*' -o -path '*/tmarkdown/*' ')' ! -path '*/target/*' ')' ')' -type f ')' -o '(' -empty ! -path '*/tlottie/*' ! -path '*/wallet-engine/*' ! -path '*/tinyasr/*' ! -path '*/tinylid/*' ! -path '*/tmath/*' ! -path '*/tmarkdown/*' ')' ')' -delete
+
+      - name: Save ThirdParty cache
+        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ steps.cache-third-party.outputs.cache-primary-key }}
+
+      - name: Save Libraries cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+
+      - name: Build Telegyou Desktop
+        run: |
+          cd %TBUILD%\%REPO_NAME%\Telegram
+
+          call configure.bat ^
+          x64 ^
+          %TDESKTOP_BUILD_API% ^
+          -D CMAKE_CONFIGURATION_TYPES=Release ^
+          -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF ^
+          -D DESKTOP_APP_ENABLE_LTO=OFF ^
+          -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+          -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+
+          cmake --build ..\out --config Release --target Telegram --parallel
+
+      - name: Package Telegyou Desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$TBUILD/$REPO_NAME/out/Release"
+
+          if [ ! -f "Telegyou.exe" ]; then
+            echo "::error::Telegyou.exe was not produced!"
+            ls -la
+            exit 1
+          fi
+
+          rm -rf dist artifact
+          mkdir -p dist/standard/Telegyou/modules/x64 dist/portable/Telegyou/modules/x64 dist/portable/Telegyou/TelegramForcePortable artifact
+
+          cp Telegyou.exe dist/standard/Telegyou/
+          cp Telegyou.exe dist/portable/Telegyou/
+          touch dist/portable/Telegyou/TelegramForcePortable/.keep
+
+          if [ -f "modules/x64/TelegramWidgetHelper.exe" ]; then
+            cp modules/x64/TelegramWidgetHelper.exe dist/standard/Telegyou/modules/x64/
+            cp modules/x64/TelegramWidgetHelper.exe dist/portable/Telegyou/modules/x64/
+          fi
+          if [ -f "modules/x64/d3d/d3dcompiler_47.dll" ]; then
+            mkdir -p dist/standard/Telegyou/modules/x64/d3d dist/portable/Telegyou/modules/x64/d3d
+            cp modules/x64/d3d/d3dcompiler_47.dll dist/standard/Telegyou/modules/x64/d3d/
+            cp modules/x64/d3d/d3dcompiler_47.dll dist/portable/Telegyou/modules/x64/d3d/
+          fi
+
+          (cd dist/standard && 7z a -tzip -mx9 ../../artifact/Telegyou-Desktop-win-x64.zip Telegyou/)
+          (cd dist/portable && 7z a -tzip -mx9 ../../artifact/Telegyou-Desktop-Portable-win-x64.zip Telegyou/)
+          ls -lh artifact/
+
+      - name: Upload Telegyou Desktop artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: Telegyou-Desktop-win-x64
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}\out\Release\artifact\*.zip
+          retention-days: 14
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          cd "$TBUILD/$REPO_NAME/out/Release/artifact"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" *.zip --clobber
+          else
+            gh release create "$TAG" *.zip --title "Telegyou Desktop $TAG" --generate-notes
+          fi
