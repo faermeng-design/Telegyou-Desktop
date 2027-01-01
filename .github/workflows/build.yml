@@ -53,7 +53,8 @@ jobs:
           clean_val() {
             printf '%s' "$1" \
               | tr -cd '\40-\176' \
-              | sed -E 's/^[[:space:]]*(App[[:space:]]+)?(TDESKTOP_)?(API|APP)_?(ID|HASH)[[:space:]]*[:=][[:space:]]*//I' \
+              | sed -E 's/^[[:space:]]*[A-Za-z_][A-Za-z0-9_[:space:]-]*[:=][[:space:]]*//' \
+              | sed -E 's/^[[:space:]]*(App[[:space:]]+)?(TDESKTOP_)?(API|APP)_?(ID|HASH)[[:space:]]+//I' \
               | tr -d '[:space:]"'\'';'
           }
           API_ID="$(clean_val "$RAW_API_ID")"
@@ -73,21 +74,27 @@ jobs:
             API_HASH="$TMP"
           fi
 
-          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]+$'; then
+          FAILED=0
+          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]{4,12}$'; then
             DIGITS=$(printf '%s' "$API_ID" | tr -cd '0-9' | wc -c | tr -d ' ')
             LETTERS=$(printf '%s' "$API_ID" | tr -cd 'a-zA-Z' | wc -c | tr -d ' ')
-            NON_ASCII=$(( $(printf '%s' "$RAW_API_ID" | wc -c) - $(printf '%s' "$RAW_API_ID" | tr -cd '\11\12\15\40-\176' | wc -c) ))
-            echo "::error::Секрет API_ID некорректен: длина=${#API_ID} (цифр=${DIGITS}, латинских букв=${LETTERS}, не-ASCII байт=${NON_ASCII}). В API_ID должно быть только число с https://my.telegram.org/apps (обычно 5-10 цифр)"
-            exit 1
+            PUNCT=$(printf '%s' "$API_ID" | tr -d '0-9a-zA-Z' | wc -c | tr -d ' ')
+            CONTIG=$({ printf '%s' "$API_ID" | grep -Eo '[0-9]+' || true; } | awk '{ print length }' | sort -rn | head -1)
+            echo "::error::Секрет API_ID некорректен: длина=${#API_ID} (цифр=${DIGITS}, макс_подряд_цифр=${CONTIG:-0}, букв=${LETTERS}, знаков=${PUNCT}). Ожидается только число с https://my.telegram.org/apps"
+            FAILED=1
           fi
           if ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
             DIGITS=$(printf '%s' "$API_HASH" | tr -cd '0-9' | wc -c | tr -d ' ')
             HEX_LETTERS=$(printf '%s' "$API_HASH" | tr -cd 'a-fA-F' | wc -c | tr -d ' ')
             OTHER_LETTERS=$(printf '%s' "$API_HASH" | tr -cd 'g-zG-Z' | wc -c | tr -d ' ')
-            echo "::error::Секрет API_HASH некорректен: длина=${#API_HASH} (цифр=${DIGITS}, hex-букв=${HEX_LETTERS}, не-hex букв=${OTHER_LETTERS}). Ожидается 32-символьный hex-хэш с https://my.telegram.org/apps"
+            PUNCT=$(printf '%s' "$API_HASH" | tr -d '0-9a-zA-Z' | wc -c | tr -d ' ')
+            echo "::error::Секрет API_HASH некорректен: длина=${#API_HASH} (цифр=${DIGITS}, hex-букв=${HEX_LETTERS}, не-hex букв=${OTHER_LETTERS}, знаков=${PUNCT}). Ожидается 32-символьный hex-хэш с https://my.telegram.org/apps"
+            FAILED=1
+          fi
+          if [ "$FAILED" -ne 0 ]; then
             exit 1
           fi
-          echo "API_ID (length ${#API_ID}) and API_HASH (length 32) validated."
+          echo "API_ID (${#API_ID} digits) and API_HASH (32 hex chars) validated."
           echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_ID=$API_ID -D TDESKTOP_API_HASH=$API_HASH" >> "$GITHUB_ENV"
 
       - name: Clean up preinstalled software
