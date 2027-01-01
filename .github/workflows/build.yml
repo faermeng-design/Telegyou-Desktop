@@ -49,9 +49,10 @@ jobs:
           RAW_API_ID: ${{ secrets.API_ID }}
           RAW_API_HASH: ${{ secrets.API_HASH }}
         run: |
+          export LC_ALL=C
           clean_val() {
             printf '%s' "$1" \
-              | sed $'s/^\xef\xbb\xbf//' \
+              | tr -cd '\40-\176' \
               | sed -E 's/^[[:space:]]*(App[[:space:]]+)?(TDESKTOP_)?(API|APP)_?(ID|HASH)[[:space:]]*[:=][[:space:]]*//I' \
               | tr -d '[:space:]"'\'';'
           }
@@ -73,13 +74,20 @@ jobs:
           fi
 
           if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]+$'; then
-            echo "::error::Секрет API_ID некорректен (ожидается только число с my.telegram.org, получена строка длины ${#API_ID})"
+            DIGITS=$(printf '%s' "$API_ID" | tr -cd '0-9' | wc -c | tr -d ' ')
+            LETTERS=$(printf '%s' "$API_ID" | tr -cd 'a-zA-Z' | wc -c | tr -d ' ')
+            NON_ASCII=$(( $(printf '%s' "$RAW_API_ID" | wc -c) - $(printf '%s' "$RAW_API_ID" | tr -cd '\11\12\15\40-\176' | wc -c) ))
+            echo "::error::Секрет API_ID некорректен: длина=${#API_ID} (цифр=${DIGITS}, латинских букв=${LETTERS}, не-ASCII байт=${NON_ASCII}). В API_ID должно быть только число с https://my.telegram.org/apps (обычно 5-10 цифр)"
             exit 1
           fi
           if ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
-            echo "::error::Секрет API_HASH некорректен (ожидается 32-символьный hex-хэш, получена строка длины ${#API_HASH})"
+            DIGITS=$(printf '%s' "$API_HASH" | tr -cd '0-9' | wc -c | tr -d ' ')
+            HEX_LETTERS=$(printf '%s' "$API_HASH" | tr -cd 'a-fA-F' | wc -c | tr -d ' ')
+            OTHER_LETTERS=$(printf '%s' "$API_HASH" | tr -cd 'g-zG-Z' | wc -c | tr -d ' ')
+            echo "::error::Секрет API_HASH некорректен: длина=${#API_HASH} (цифр=${DIGITS}, hex-букв=${HEX_LETTERS}, не-hex букв=${OTHER_LETTERS}). Ожидается 32-символьный hex-хэш с https://my.telegram.org/apps"
             exit 1
           fi
+          echo "API_ID (length ${#API_ID}) and API_HASH (length 32) validated."
           echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_ID=$API_ID -D TDESKTOP_API_HASH=$API_HASH" >> "$GITHUB_ENV"
 
       - name: Clean up preinstalled software
