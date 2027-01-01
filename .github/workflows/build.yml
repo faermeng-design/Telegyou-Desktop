@@ -50,37 +50,61 @@ jobs:
           RAW_API_HASH: ${{ secrets.API_HASH }}
         run: |
           export LC_ALL=C
-          clean_val() {
-            printf '%s' "$1" \
-              | tr -cd '\40-\176' \
-              | sed -E 's/^[[:space:]]*[A-Za-z_][A-Za-z0-9_[:space:]-]*[:=][[:space:]]*//' \
-              | sed -E 's/^[[:space:]]*(App[[:space:]]+)?(TDESKTOP_)?(API|APP)_?(ID|HASH)[[:space:]]+//I' \
+          extract_id() {
+            local ascii matches
+            ascii="$(printf '%s' "$1" | tr -cd '\11\12\15\40-\176')"
+            matches="$(printf '%s' "$ascii" | tr ' \t\r\n:=;"'\''(),[]{}' '\n' | grep -Ex '[0-9]{4,12}' || true)"
+            if [ "$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ]; then
+              printf '%s' "$matches" | tr -d '[:space:]'
+              return
+            fi
+            printf '%s' "$ascii" \
+              | sed -E 's/^[[:space:]]*[A-Za-z0-9_.-]*(API|APP)_?ID[^0-9]*//I' \
               | tr -d '[:space:]"'\'';'
           }
-          API_ID="$(clean_val "$RAW_API_ID")"
-          API_HASH="$(clean_val "$RAW_API_HASH")"
+          extract_hash() {
+            local ascii matches
+            ascii="$(printf '%s' "$1" | tr -cd '\11\12\15\40-\176')"
+            matches="$(printf '%s' "$ascii" | tr ' \t\r\n:=;"'\''(),[]{}' '\n' | grep -Ex '[0-9a-fA-F]{32}' || true)"
+            if [ "$(printf '%s\n' "$matches" | sed '/^$/d' | wc -l | tr -d ' ')" = "1" ]; then
+              printf '%s' "$matches" | tr -d '[:space:]'
+              return
+            fi
+            printf '%s' "$ascii" \
+              | sed -E 's/^[[:space:]]*[A-Za-z0-9_.-]*(API|APP)_?HASH[^0-9a-fA-F]*//I' \
+              | tr -d '[:space:]"'\'';'
+          }
 
-          if [ -z "$API_ID" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ -z "$(printf '%s' "$RAW_API_ID" | tr -d '[:space:]')" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "::warning::Secrets unavailable in fork PR; falling back to TDESKTOP_API_TEST=ON"
             echo "TDESKTOP_BUILD_API=-D TDESKTOP_API_TEST=ON" >> "$GITHUB_ENV"
             exit 0
           fi
 
-          if printf '%s' "$API_ID" | grep -Eq '^[0-9a-fA-F]{32}$' \
-            && printf '%s' "$API_HASH" | grep -Eq '^[0-9]+$'; then
-            echo "::warning::Секреты API_ID и API_HASH загружены наоборот — автоматически меняем их местами для сборки"
-            TMP="$API_ID"
-            API_ID="$API_HASH"
-            API_HASH="$TMP"
+          API_ID="$(extract_id "$RAW_API_ID")"
+          API_HASH="$(extract_hash "$RAW_API_HASH")"
+          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]{4,12}$' \
+            && ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
+            SWAP_ID="$(extract_id "$RAW_API_HASH")"
+            SWAP_HASH="$(extract_hash "$RAW_API_ID")"
+            if printf '%s' "$SWAP_ID" | grep -Eq '^[0-9]{4,12}$' \
+              && printf '%s' "$SWAP_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
+              echo "::warning::Секреты API_ID и API_HASH загружены наоборот — автоматически меняем их местами для сборки"
+              API_ID="$SWAP_ID"
+              API_HASH="$SWAP_HASH"
+            fi
           fi
 
           FAILED=0
-          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]{4,12}$'; then
+          if ! printf '%s' "$API_ID" | grep -Eq '^[0-9]{4,10}$'; then
             DIGITS=$(printf '%s' "$API_ID" | tr -cd '0-9' | wc -c | tr -d ' ')
             LETTERS=$(printf '%s' "$API_ID" | tr -cd 'a-zA-Z' | wc -c | tr -d ' ')
             PUNCT=$(printf '%s' "$API_ID" | tr -d '0-9a-zA-Z' | wc -c | tr -d ' ')
             CONTIG=$({ printf '%s' "$API_ID" | grep -Eo '[0-9]+' || true; } | awk '{ print length }' | sort -rn | head -1)
-            echo "::error::Секрет API_ID некорректен: длина=${#API_ID} (цифр=${DIGITS}, макс_подряд_цифр=${CONTIG:-0}, букв=${LETTERS}, знаков=${PUNCT}). Ожидается только число с https://my.telegram.org/apps"
+            echo "::error::Секрет API_ID некорректен: длина=${#API_ID} (цифр=${DIGITS}, макс_подряд_цифр=${CONTIG:-0}, букв=${LETTERS}, знаков=${PUNCT}). Ожидается только число api_id с https://my.telegram.org/apps"
+            FAILED=1
+          elif [ "$API_ID" -gt 2147483647 ]; then
+            echo "::error::API_ID слишком большой (> 2147483647) — похоже на ID бота из BotFather или ID аккаунта, а не App api_id с https://my.telegram.org/apps"
             FAILED=1
           fi
           if ! printf '%s' "$API_HASH" | grep -Eq '^[0-9a-fA-F]{32}$'; then
